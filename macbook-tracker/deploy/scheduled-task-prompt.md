@@ -13,7 +13,8 @@ Ejecuta el seguimiento de precios de MacBook (Bélgica) y reenvíame el informe 
 Reglas: no inventes ni corrijas precios; no uses datos antiguos como actuales; no intentes saltarte captchas ni protecciones;
 no compres nada ni introduzcas datos personales. Usa Bash con timeout 480000 en el paso 3.
 
-1. PREPARAR. mkdir -p ~/work && cd ~/work. Descarga el programa y COMPRUEBA SU HUELLA antes de ejecutarlo:
+1. PREPARAR. Trabaja SIEMPRE en /home/user/work (no en ~ ni /root: Drive rechaza subir archivos por referencia fuera de /home/user).
+   mkdir -p /home/user/work && cd /home/user/work. Descarga el programa y COMPRUEBA SU HUELLA antes de ejecutarlo:
      curl -fsSL -o tracker_bundle.py https://raw.githubusercontent.com/RaulMoraG/RaulMoraG/{{COMMIT}}/macbook-tracker/release/tracker_bundle.py
      echo "{{BUNDLE_SHA256}}  tracker_bundle.py" | sha256sum -c -
    Si la huella no coincide o la descarga falla: NO ejecutes nada; avísame del error y termina.
@@ -21,27 +22,27 @@ no compres nada ni introduzcas datos personales. Usa Bash con timeout 480000 en 
 2. RESTAURAR EL HISTÓRICO (SQLite) DESDE DRIVE. Carpeta de datos, id {{DATA_FOLDER_ID}}.
    a) Con search_files busca  parentId = '{{DATA_FOLDER_ID}}' and title contains 'prices-' and trashed = false  (excluye snippets) y
       pasa los títulos a:  python3 tracker_bundle.py generation-order "<título1>" "<título2>" ...   (imprime el mejor candidato primero).
-   b) Para cada candidato, por orden: download_file_content (te dará una ruta local), cópialo a ~/work/prices.db y ejecuta
-        python3 tracker_bundle.py db-check ~/work/prices.db
+   b) Para cada candidato, por orden: download_file_content (te dará una ruta local), cópialo a /home/user/work/prices.db y ejecuta
+        python3 tracker_bundle.py db-check /home/user/work/prices.db
       Quédate con el primero cuyo resultado sea "ok": true y apunta ROWS_BEFORE = su campo "rows".
    c) Si hay copias pero NINGUNA pasa db-check: PARA. No crees una base nueva (se perdería el histórico a la vista);
       avísame con el detalle y termina. Si no hay NINGUNA copia (primera vez): empieza con base nueva y ROWS_BEFORE = 0.
 
 3. EJECUTAR (consulta las tiendas permitidas, guarda, compara y genera el informe; sin correo propio):
-     cd ~/work && python3 tracker_bundle.py run --no-mail --once-per-day --trigger scheduled-task --db prices.db --out-dir out
+     cd /home/user/work && python3 tracker_bundle.py run --no-mail --once-per-day --trigger scheduled-task --db prices.db --out-dir out
    Código 0 = correcto. 2 = ninguna tienda dio precio verificado (continúa: se guarda y se informa igualmente).
    Cualquier otro código = error: NO subas la base; avísame con el código y las últimas líneas del log, y reenvía el informe si existe.
    Si imprime "REUTILIZADA", ya había una ejecución de hoy: no se añadió ninguna fila (es normal si alguien la lanzó antes).
 
 4. GUARDAR LA BASE EN DRIVE (solo si tiene filas nuevas):
-     python3 tracker_bundle.py db-check ~/work/prices.db --min-rows ROWS_BEFORE
+     python3 tracker_bundle.py db-check /home/user/work/prices.db --min-rows ROWS_BEFORE
    Si falla, NO subas nada. Si "rows" es igual a ROWS_BEFORE no hay nada nuevo: salta a 5.
-   Si hay filas nuevas: NOMBRE=$(python3 tracker_bundle.py generation-name ~/work/prices.db) ; HASH=$(sha256sum ~/work/prices.db | cut -d' ' -f1)
+   Si hay filas nuevas: NOMBRE=$(python3 tracker_bundle.py generation-name /home/user/work/prices.db) ; HASH=$(sha256sum /home/user/work/prices.db | cut -d' ' -f1)
    create_file(title=NOMBRE, parentId={{DATA_FOLDER_ID}}, contentMimeType=application/octet-stream, disableConversionToGoogleType=true,
-               base64Content="sha256:$HASH:/ruta/absoluta/de/prices.db").
+               base64Content="sha256:$HASH:/home/user/work/prices.db").
    Comprueba que el fileSize devuelto es igual al de `stat -c %s prices.db`; si no, vuelve a subirlo una vez. No borres copias antiguas.
 
-5. ENTREGAR EL INFORME. El informe de hoy está en ~/work/out/informe-AAAA-MM-DD.md (y .html).
+5. ENTREGAR EL INFORME. El informe de hoy está en /home/user/work/out/informe-AAAA-MM-DD.md (y .html).
    a) Súbelo también a la carpeta {{REPORTS_FOLDER_ID}} de Drive (mismo método de referencia a archivo) como respaldo.
    b) Envíamelo con PushNotification: el texto del archivo .md TAL CUAL (mismas cifras, enlaces y separadores ➖; asunto = primera línea).
       No resumas, no reescribas, no completes ningún dato ausente.

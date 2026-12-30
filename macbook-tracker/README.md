@@ -46,11 +46,15 @@ Un archivo `.db` persistente (por defecto `data/prices.db`, `TRACKER_DB` o `--db
 **Darle almacenamiento persistente** (el histórico NO se importa/exporta entero en cada ejecución):
 - Servidor/ordenador propio: la ruta de `TRACKER_DB` en un disco normal o volumen (`deploy/cron.example`, `deploy/systemd/`).
 - GitHub Actions: la base vive en la rama `data` (`deploy/github-actions-daily.yml`; no probado). Las cachés de Actions caducan: no son fiables.
-- Tarea programada en la nube sin disco persistente: se baja `prices.db` de Drive, se ejecuta y se vuelve a subir (`deploy/scheduled-task-prompt.md`). Drive solo guarda COPIAS de seguridad.
+- Tarea programada en la nube sin disco persistente: la base viaja a Drive como **copias versionadas** `prices-<UTC>-n<filas>.db` (nunca se sobrescribe ni se borra nada). Cada sesión restaura la mejor copia válida, ejecuta y sube una copia nueva; ver `deploy/scheduled-task-prompt.md`.
+  - Transporte comprobado: subir con `create_file` y `base64Content="sha256:<hash>:<ruta>"` y bajar con `download_file_content` (guarda en disco) mueven el archivo **sin que pase por el modelo**, con hash idéntico.
+  - Seguridad ante fallos: `db-check` (integridad, esquema, filas) descarta copias corruptas o truncadas; `db-check --min-rows` impide subir una copia más pobre que la restaurada; si hay copias pero ninguna es válida, la tarea PARA en vez de crear una base vacía.
+  - Guardado atómico (`save_run`: ejecución, observaciones y registro de peticiones en una sola transacción) y `--once-per-day`: repetir la tarea el mismo día reutiliza la ejecución de hoy (0 peticiones, 0 filas nuevas).
+  - Dos copias divergentes se unen sin duplicar con `merge-db`.
 - Respaldo y migración: `backup --out`, `export-csv`, `import-csv` (idempotente: importar dos veces no duplica) y `migrate-legacy` (solo migra como precio los valores numéricos con verificado=sí; rangos, vacíos y no verificados quedan como «migración sin precio»).
 
 ## Planificación diaria (08:00 hora de Bélgica)
-- Tarea programada de Claude: `deploy/scheduled-task-prompt.md` (ejecuta y reenvía el `.md` tal cual) con `tools/bundle.py` para entregar el código en un solo archivo (`python tools/bundle.py` → `dist/tracker_bundle.py`).
+- Tarea programada de Claude: `deploy/scheduled-task-prompt.md` (ejecuta y reenvía el `.md` tal cual) con `tools/bundle.py` para entregar el código en un solo archivo (`python tools/bundle.py` → `dist/tracker_bundle.py`; la versión publicada para la tarea en la nube es `release/tracker_bundle.py`, fijada por commit y hash en el texto de la tarea).
 - `deploy/github-actions-daily.yml`: cron a las 06:00 y 07:00 UTC; solo actúa la que cae a las 08:00 locales (verano e invierno).
 - `deploy/cron.example` (`CRON_TZ=Europe/Brussels`) y `deploy/systemd/macbook-tracker.{service,timer}` (`OnCalendar=*-*-* 08:00:00 Europe/Brussels`).
 

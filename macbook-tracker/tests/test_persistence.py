@@ -259,3 +259,31 @@ class GenerationTests(unittest.TestCase):
             self.assertEqual(cli.main(["generation-name", os.path.join(tmp, "no.db")]), 1)
             self.assertEqual(cli.main(["db-check", db, "--min-rows", "2"]), 1)      # menos filas que el mínimo: se rechaza
             self.assertEqual(cli.main(["db-check", db, "--min-rows", "1"]), 0)
+
+
+class LegacyContinuityTests(unittest.TestCase):
+    """La migración del histórico antiguo debe ENLAZAR con las series de hoy (misma tienda, config, condición y variante)."""
+
+    def test_migrated_coolblue_history_continues_into_todays_run(self):
+        legacy = ('fecha,producto,tienda,estado,precio,pago_3_veces,verificado\n'
+                  '2026-12-29,"MacBook Air M5 13"" 16GB/512GB",Coolblue,nuevo,1349.00,posible,sí\n'
+                  '2026-12-29,"MacBook Air M5 13"" 16GB/512GB",Apple Store BE,nuevo,1429.00,no_confirmado,sí\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path, db = os.path.join(tmp, "legacy.csv"), os.path.join(tmp, "p.db")
+            with open(csv_path, "w", encoding="utf-8") as handle:
+                handle.write(legacy)
+            cfg = load_cfg()
+            from tracker.pipeline import canonical_store_name
+            storage = Storage(db)
+            storage.upsert_products(cfg.catalog)
+            storage.migrate_legacy(csv_path, cfg.catalog, canonical_store_name(cfg))
+            variants = dict(storage.conn.execute("SELECT store_id, variant FROM observations").fetchall())
+            storage.close()
+            self.assertEqual(variants, {"coolblue": "AZERTY", "apple-store": ""})
+            options = PipelineOptions(db_path=db, send_mail=False, out_dir=os.path.join(tmp, "o"), fetcher=ManifestFetcher(MANIFEST),
+                                      sleeper=lambda s: None, once_per_day=True, clock=lambda: dt.datetime.fromisoformat("2026-12-30T06:00:00+00:00"))
+            result = run_pipeline(cfg, options, {})
+            series = {(s.obs.store, s.obs.config_id): s for g in result.analysis.groups for s in g.series}
+            cool = series[("Coolblue", AIR)]
+            self.assertEqual((cool.label, cool.previous_price, cool.delta_eur), ("bajo", 1349.0, -10.0))   # 1349 -> 1339, enlazado
+            self.assertEqual(series[("Apple Store", AIR)].label, "sin_cambios")

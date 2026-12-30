@@ -2958,6 +2958,9 @@ CSV_COLUMNS = ["run_id", "observed_at", "observed_local", "store", "config_id", 
 LEGACY_COLUMNS = ["fecha", "producto", "tienda", "estado", "precio", "pago_3_veces", "verificado"]
 _LEGACY_CITY_RE = re.compile(r"^(.*?)\s*\((.*)\)\s*$")
 YES_WORDS = ("sí", "si", "yes", "true", "1")
+# Los scrapers antiguos solo leían variantes AZERTY y no guardaban la variante: al migrar se les asigna para que la serie de hoy
+# (variante «AZERTY») continúe la histórica y no salga como «nueva oferta».
+LEGACY_DEFAULT_VARIANT = {"coolblue": "AZERTY", "mediamarkt": "AZERTY", "vanden-borre": "AZERTY", "krefel": "AZERTY"}
 
 
 def slugify(name: str) -> str:
@@ -3315,6 +3318,7 @@ class Storage:
         if city:
             store_text, variant = city.group(1), city.group(2)
         store = canonical(store_text) if canonical else store_text
+        variant = variant or LEGACY_DEFAULT_VARIANT.get(slugify(store), "")
         raw_price, verified = (row.get("precio") or "").strip(), (row.get("verificado") or "").strip().lower() in YES_WORDS
         price = parse_number(raw_price) if raw_price else None
         if price is not None and verified:
