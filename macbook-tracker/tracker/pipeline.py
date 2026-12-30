@@ -20,7 +20,7 @@ from tracker.report import Report, build_report
 from tracker.scrapers.base import ScrapeContext, Scraper
 from tracker.scrapers.registry import build_scrapers
 from tracker.storage import Storage
-from tracker.timeutil import format_utc, utc_now
+from tracker.timeutil import format_utc, local_date, to_brussels, utc_now
 
 LOG = logging.getLogger("tracker.pipeline")
 EXIT_OK, EXIT_FAILURE, EXIT_NO_DATA, EXIT_MAIL_FAILED, EXIT_USAGE = 0, 1, 2, 3, 64
@@ -36,6 +36,7 @@ class PipelineOptions:
     only: list[str] = field(default_factory=list)
     include_unverified: bool = False
     trigger: str = "manual"
+    once_per_day: bool = False                 # una sola ejecución por jornada (Bélgica): repetirla reutiliza la de hoy
     out_dir: str = ""
     fetcher: Optional[Fetcher] = None          # inyectable (pruebas, fixtures)
     sleeper: Optional[Callable[[float], None]] = None
@@ -58,12 +59,15 @@ class PipelineResult:
     delivery: DeliveryResult = field(default_factory=DeliveryResult)
     exit_code: int = EXIT_OK
     elapsed_s: float = 0.0
+    reused: bool = False                       # True: ya había una ejecución completa hoy y no se consultó ninguna tienda
 
 
 # ---------------------------------------------------------------------- etapa 1
 def start_run(options: PipelineOptions) -> tuple[str, str]:
     """Etapa 1: identificador de la ejecución y su instante de inicio (UTC)."""
     now = options.clock() if options.clock else utc_now()
+    if options.once_per_day:                   # identificador determinista: la jornada local de Bélgica
+        return "run-" + to_brussels(now).strftime("%Y%m%d"), format_utc(now)
     return "run-" + now.strftime("%Y%m%dT%H%M%SZ"), format_utc(now)
 
 
@@ -129,35 +133,58 @@ def run_pipeline(config: AppConfig, options: PipelineOptions, env: Optional[Mapp
     result = PipelineResult()
     result.run_id, result.started_at = start_run(options)
     scrapers = build_scrapers(config, options.only or None)
-    fetcher = options.fetcher or curl_fetch
-    http = HttpClient(fetcher, config.settings.min_delay_s, config.settings.time_budget_s,
-                      sleeper=options.sleeper or time.sleep)
-    ctx = ScrapeContext(http, _specs_to_query(config, options), env)
-    LOG.info("ejecución %s: %d tiendas, %d configuraciones", result.run_id, len(scrapers), len(ctx.specs))
-    raw, result.summaries = collect(scrapers, ctx)
-    result.requests = list(http.log)
     storage = open_storage(options, config)
     try:
-        _store_and_report(config, options, env, storage, scrapers, raw, result)
+        existing = storage.completed_run_on(local_date(result.started_at)) if options.once_per_day else None
+        if existing:
+            _reuse_run(config, options, env, storage, scrapers, existing, result)
+        else:
+            raw = _query_all(config, options, env, scrapers, result)
+            _store_and_report(config, options, env, storage, scrapers, raw, result)
     finally:
         storage.close()
     result.elapsed_s = round(time.time() - started, 1)
     return result
 
 
+def _query_all(config: AppConfig, options: PipelineOptions, env: Mapping[str, str], scrapers: list[Scraper],
+               result: PipelineResult) -> list[Observation]:
+    """Etapas 2-3: consulta todas las tiendas con un cliente HTTP respetuoso y recopila las observaciones."""
+    http = HttpClient(options.fetcher or curl_fetch, config.settings.min_delay_s, config.settings.time_budget_s,
+                      sleeper=options.sleeper or time.sleep)
+    ctx = ScrapeContext(http, _specs_to_query(config, options), env)
+    LOG.info("ejecución %s: %d tiendas, %d configuraciones", result.run_id, len(scrapers), len(ctx.specs))
+    raw, result.summaries = collect(scrapers, ctx)
+    result.requests = list(http.log)
+    return raw
+
+
+def _reuse_run(config: AppConfig, options: PipelineOptions, env: Mapping[str, str], storage: Storage, scrapers: list[Scraper],
+               existing: str, result: PipelineResult) -> None:
+    """Ya hay una ejecución completa hoy: NO se consulta ninguna tienda ni se añade ninguna fila; se regenera el informe."""
+    LOG.warning("ya existe la ejecución de hoy (%s): se reutiliza sin consultar tiendas ni añadir filas", existing)
+    result.reused, result.run_id = True, existing
+    result.observations = storage.fetch_observations(run_id=existing)
+    _analyse_report_deliver(config, options, env, storage, scrapers, result)
+
+
 def _store_and_report(config: AppConfig, options: PipelineOptions, env: Mapping[str, str], storage: Storage,
                       scrapers: list[Scraper], raw: list[Observation], result: PipelineResult) -> None:
-    """Etapas 4-8 con la base de datos ya abierta."""
+    """Etapas 4-5 (validar y guardar de forma atómica) y después 6-8."""
     storage.upsert_products(config.catalog)
     for scraper in scrapers:
         storage.upsert_store(scraper.name, scraper.mode, scraper.config.note)
     medians = history_medians(storage.verified_prices(exclude_run=result.run_id))
     result.processing = process_observations(raw, config.catalog, medians, canonical_store_name(config))      # etapa 4
     result.observations = result.processing.accepted
-    storage.start_run(result.run_id, result.started_at, options.trigger)                                      # etapa 5
-    storage.insert_observations(result.run_id, result.observations, result.started_at)
-    storage.log_requests(result.run_id, result.requests)
-    storage.finish_run(result.run_id, format_utc(utc_now()), "ok", "")
+    storage.save_run(result.run_id, result.started_at, options.trigger, result.observations, result.requests,   # etapa 5
+                     format_utc(utc_now()))
+    _analyse_report_deliver(config, options, env, storage, scrapers, result)
+
+
+def _analyse_report_deliver(config: AppConfig, options: PipelineOptions, env: Mapping[str, str], storage: Storage,
+                            scrapers: list[Scraper], result: PipelineResult) -> None:
+    """Etapas 6-8: comparar con el histórico, generar el informe y entregarlo."""
     history = storage.fetch_observations()                                                                    # etapa 6
     modes = {s.name: s.mode for s in scrapers}
     result.analysis = analyse(history, result.run_id, modes, [c for c in config.catalog.ids()

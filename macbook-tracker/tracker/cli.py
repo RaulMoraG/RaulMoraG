@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -17,7 +18,7 @@ from tracker.net.offline import ManifestFetcher
 from tracker.pipeline import (EXIT_FAILURE, EXIT_OK, EXIT_USAGE, PipelineOptions, PipelineResult, canonical_store_name, run_pipeline)
 from tracker.report import build_report, eur, short_date
 from tracker.scrapers.registry import unknown_only
-from tracker.storage import Storage
+from tracker.storage import Storage, generation_name, generation_order, inspect_db
 
 LOG = logging.getLogger("tracker.cli")
 
@@ -46,6 +47,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--fixtures", help="manifiesto JSON de HTML guardado: ejecuta SIN red (pruebas/demostración)")
     run.add_argument("--trigger", default="manual", help="origen de la ejecución (manual, cron, github-actions...)")
     run.add_argument("--out-dir", help="carpeta del informe (por defecto out/)")
+    run.add_argument("--once-per-day", action="store_true",
+                     help="una sola ejecución por jornada de Bélgica: si ya hay una completa hoy, no consulta tiendas ni añade filas (solo regenera el informe)")
     report = sub.add_parser("report", parents=[shared], help="regenera el informe de una ejecución guardada")
     report.add_argument("--run-id", help="ejecución (por defecto la última)")
     report.add_argument("--format", choices=("md", "html", "both"), default="md")
@@ -58,6 +61,16 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_parser(name, parents=[shared], help=helptext).add_argument("file")
     backup = sub.add_parser("backup", parents=[shared], help="copia de seguridad: .db y/o CSV (para Drive u otro almacenamiento)")
     backup.add_argument("--out", required=True, help="archivo .db, archivo .csv o carpeta (genera ambos)")
+    check = sub.add_parser("db-check", parents=[shared], help="comprueba un archivo .db (integridad, esquema, filas); código 0 válido, 1 no")
+    check.add_argument("file")
+    check.add_argument("--min-rows", type=int, default=0, help="falla si tiene menos observaciones (protege contra subir una copia más pobre)")
+    gname = sub.add_parser("generation-name", parents=[shared], help="imprime el nombre que debe tener la copia de esta base en Drive")
+    gname.add_argument("file")
+    gorder = sub.add_parser("generation-order", parents=[shared], help="ordena títulos de copias de Drive de más a menos preferible para restaurar")
+    gorder.add_argument("titles", nargs="*")
+    merge = sub.add_parser("merge-db", parents=[shared], help="incorpora a la base las filas de otra .db sin duplicar")
+    merge.add_argument("file")
+    sub.add_parser("mail-test", parents=[shared], help="envía un correo de prueba con las variables SMTP_* y MAIL_TO del entorno")
     sub.add_parser("catalog", parents=[shared], help="lista las configuraciones del catálogo y su estado de verificación")
     return parser
 
@@ -85,6 +98,8 @@ def print_run_summary(result: PipelineResult) -> None:
                                                               o.availability, o.query_status, "sí" if o.verified else "no", o.variant))
     for rej in result.processing.rejected:
         print("  descartada: %s" % rej.reason)
+    if result.reused:
+        print("REUTILIZADA: ya existía la ejecución completa de hoy; no se consultó ninguna tienda ni se añadió ninguna fila")
     print("informe: %s" % ", ".join(result.delivery.saved_paths or ["(no guardado)"]), result.delivery.error)
 
 
@@ -96,7 +111,8 @@ def cmd_run(args: argparse.Namespace, config: AppConfig) -> int:
         print("tienda(s) desconocida(s) en --only: %s" % ", ".join(bad), file=sys.stderr)
         return EXIT_USAGE
     options = PipelineOptions(db_path=_db_path(args, config), send_mail=not args.no_mail, dry_run=args.dry_run, only=only,
-                              include_unverified=args.include_unverified, trigger=args.trigger, out_dir=args.out_dir or "")
+                              include_unverified=args.include_unverified, trigger=args.trigger, out_dir=args.out_dir or "",
+                              once_per_day=args.once_per_day)
     if args.fixtures:
         options.fetcher, options.sleeper = ManifestFetcher(args.fixtures), lambda seconds: None
     result = run_pipeline(config, options, os.environ)
@@ -192,6 +208,59 @@ def _backup(storage: Storage, out: str) -> int:
     return EXIT_OK
 
 
+def cmd_db_check(args: argparse.Namespace, config: AppConfig) -> int:
+    """Subcomando db-check: imprime una línea JSON y devuelve 0 solo si el archivo es una base válida con suficientes filas."""
+    check = inspect_db(args.file)
+    ok = check.ok and check.rows >= args.min_rows
+    error = check.error or ("%d filas < mínimo %d" % (check.rows, args.min_rows) if not ok else "")
+    print(json.dumps({"ok": ok, "rows": check.rows, "runs": check.runs, "last_observed_at": check.last_observed_at, "error": error},
+                     ensure_ascii=False))
+    return EXIT_OK if ok else EXIT_FAILURE
+
+
+def cmd_generation_name(args: argparse.Namespace, config: AppConfig) -> int:
+    """Subcomando generation-name: nombre de la copia (con hora UTC y nº de filas). Falla si la base no es válida."""
+    from tracker.timeutil import utc_now
+
+    check = inspect_db(args.file)
+    if not check.ok:
+        print("base no válida: %s" % check.error, file=sys.stderr)
+        return EXIT_FAILURE
+    print(generation_name(check.rows, utc_now().strftime("%Y%m%dT%H%M%SZ")))
+    return EXIT_OK
+
+
+def cmd_generation_order(args: argparse.Namespace, config: AppConfig) -> int:
+    """Subcomando generation-order: un título por línea, el mejor candidato primero."""
+    for title in generation_order(args.titles):
+        print(title)
+    return EXIT_OK
+
+
+def cmd_merge_db(args: argparse.Namespace, config: AppConfig) -> int:
+    """Subcomando merge-db: fusiona otra base en la principal (idempotente)."""
+    check = inspect_db(args.file)
+    if not check.ok:
+        print("no se fusiona: %s" % check.error, file=sys.stderr)
+        return EXIT_FAILURE
+    storage = Storage(_db_path(args, config))
+    try:
+        report = storage.merge_db(args.file)
+    finally:
+        storage.close()
+    print("fusionadas %d filas nuevas, %d ya existían" % (report.inserted, report.skipped_duplicates))
+    return EXIT_OK
+
+
+def cmd_mail_test(args: argparse.Namespace, config: AppConfig) -> int:
+    """Subcomando mail-test: manda un correo de prueba (texto + HTML con tabla, enlace y gráfico) para validar el SMTP real."""
+    from tracker.mailer import send_test_mail
+
+    ok, detail = send_test_mail(os.environ)
+    print(detail)
+    return EXIT_OK if ok else EXIT_FAILURE
+
+
 def cmd_catalog(args: argparse.Namespace, config: AppConfig) -> int:
     """Subcomando catalog: configuraciones y su estado de verificación."""
     for spec in config.catalog:
@@ -201,7 +270,9 @@ def cmd_catalog(args: argparse.Namespace, config: AppConfig) -> int:
 
 
 COMMANDS = {"run": cmd_run, "report": cmd_report, "stats": cmd_stats, "catalog": cmd_catalog, "migrate-legacy": cmd_data,
-            "export-csv": cmd_data, "import-csv": cmd_data, "backup": cmd_data}
+            "export-csv": cmd_data, "import-csv": cmd_data, "backup": cmd_data, "db-check": cmd_db_check, "merge-db": cmd_merge_db, "generation-name": cmd_generation_name,
+            "generation-order": cmd_generation_order,
+            "mail-test": cmd_mail_test}
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

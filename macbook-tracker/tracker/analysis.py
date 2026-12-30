@@ -290,18 +290,20 @@ def store_statuses(run_obs: Sequence[Observation], store_modes: Mapping[str, str
 
 # ---------------------------------------------------------------------- análisis completo
 def previous_run_id(history: Sequence[Observation], run_id: str) -> Optional[str]:
-    """Ejecución inmediatamente anterior a `run_id` (por fecha de observación)."""
-    stamps = {}
+    """Última ejecución de una JORNADA anterior (hora de Bélgica) a la de `run_id`: una repetición el mismo día no cuenta."""
+    stamps: dict[str, str] = {}
+    days: dict[str, str] = {}
     for obs in history:
         stamps[obs.run_id] = min(obs.observed_at, stamps.get(obs.run_id, obs.observed_at))
-    current = stamps.get(run_id)
-    older = [(at, rid) for rid, at in stamps.items() if current and at < current]
+        days[obs.run_id] = min(local_day(obs), days.get(obs.run_id, local_day(obs)))
+    today = days.get(run_id)
+    older = [(stamps[rid], rid) for rid in stamps if today and days[rid] < today]
     return max(older)[1] if older else None
 
 
-def _previous_reading(history: Sequence[Observation], key: tuple, run_id: str, at: str) -> Optional[Observation]:
-    """Última lectura verificada de la serie anterior a la ejecución actual."""
-    earlier = [o for o in verified_points(history, key, before_run=run_id) if o.observed_at < at]
+def _previous_reading(history: Sequence[Observation], key: tuple, run_id: str, today: str) -> Optional[Observation]:
+    """Última lectura verificada de la serie en una jornada ANTERIOR a la actual."""
+    earlier = [o for o in verified_points(history, key, before_run=run_id) if local_day(o) < today]
     return earlier[-1] if earlier else None
 
 
@@ -309,9 +311,8 @@ def _analyse_group(history: Sequence[Observation], run_obs: Sequence[Observation
                    today: str, previous_run: Optional[str], run_id: str, responded: set) -> GroupAnalysis:
     """Análisis de una (configuración, condición)."""
     group = GroupAnalysis(config_id, condition)
-    at = max(o.observed_at for o in run_obs)
     for obs in (o for o in run_obs if o.config_id == config_id and o.condition == condition):
-        series = classify_today(obs, _previous_reading(history, obs.series_key, run_id, at))
+        series = classify_today(obs, _previous_reading(history, obs.series_key, run_id, today))
         _fill_stats(series, history, today)
         group.series.append(series)
     group.series += [s for s in _gone_series(history, run_id, previous_run, responded)
@@ -321,17 +322,17 @@ def _analyse_group(history: Sequence[Observation], run_obs: Sequence[Observation
     group.chart = daily_best(history, config_id, condition, today)
     group.chart_w30 = WindowStats(30, make_stats([p for _, p in group.chart]), group.chart[0][1] if group.chart else None,
                                   group.chart[-1][1] if group.chart else None)
-    _fill_best_delta(group, history, run_id, at)
+    _fill_best_delta(group, history, run_id, today)
     group.opportunities = build_opportunities(group)
     return group
 
 
-def _fill_best_delta(group: GroupAnalysis, history: Sequence[Observation], run_id: str, at: str) -> None:
-    """Variación del mejor precio frente al mejor precio de la última ejecución anterior con lectura."""
+def _fill_best_delta(group: GroupAnalysis, history: Sequence[Observation], run_id: str, today: str) -> None:
+    """Variación del mejor precio frente al mejor precio de la última jornada anterior con lectura."""
     if group.best is None or group.best.price is None:
         return
     earlier = [o for o in history if o.config_id == group.config_id and o.condition == group.condition and o.run_id != run_id
-               and o.observed_at < at and o.has_verified_price and o.availability != AVAIL_OUT_OF_STOCK and o.price_eur is not None]
+               and local_day(o) < today and o.has_verified_price and o.availability != AVAIL_OUT_OF_STOCK and o.price_eur is not None]
     if not earlier:
         return
     last_run = max(earlier, key=lambda o: o.observed_at).run_id

@@ -29,7 +29,8 @@ class MailerTests(unittest.TestCase):
         message = build_message(self.report, settings_from_env(ENV))
         self.assertEqual(message.get_content_type(), "multipart/alternative")
         types = [part.get_content_type() for part in message.iter_parts()]
-        self.assertEqual(types, ["text/plain", "text/html"])
+        self.assertEqual(types[0], "text/plain")
+        self.assertIn(types[1], ("text/html", "multipart/related"))     # related cuando el informe lleva gráficos PNG incrustados
         self.assertIn("## A) Resumen general", message.get_body(("plain",)).get_content())
         self.assertIn("<table", message.get_body(("html",)).get_content())
         self.assertEqual(message["To"], "a@example.test, b@example.test")

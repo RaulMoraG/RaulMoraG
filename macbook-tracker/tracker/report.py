@@ -8,12 +8,13 @@ from __future__ import annotations
 import datetime as dt
 import html
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from tracker.analysis import (Analysis, GroupAnalysis, LABEL_DOWN, LABEL_GONE, LABEL_NEW, LABEL_NO_STOCK, LABEL_SAME,
                               LABEL_SUSPICIOUS, LABEL_UP, Opportunity, SeriesAnalysis, StoreStatus)
 from tracker.models import CONDITION_NEW, CONDITION_USED, Observation, STATUS_LINK_ONLY
+from tracker.pngchart import render_line_chart_png
 from tracker.products import Catalog
 
 SEPARATOR = "➖➖➖➖➖➖➖➖➖➖➖➖➖➖"
@@ -33,6 +34,8 @@ class Report:
     html: str
     markdown: str
     run_date: str
+    html_email: str = ""                                          # igual que html, pero con los gráficos como <img src="cid:...">
+    images: dict[str, bytes] = field(default_factory=dict)       # cid -> PNG de cada gráfico (se adjuntan incrustados al enviar)
 
 
 # ---------------------------------------------------------------------- formato
@@ -152,6 +155,32 @@ def svg_chart(groups: list[GroupAnalysis], label: str, today: str, width: int = 
                                                                                  html.escape(CONDITION_TITLES[group.condition])))
     parts.append("</svg>")
     return "".join(parts)
+
+
+def chart_png(groups: list[GroupAnalysis], today: str) -> Optional[bytes]:
+    """El mismo gráfico que svg_chart pero en PNG (para el correo). None si no hay al menos 2 días de histórico."""
+    drawable = [g for g in groups if len(g.chart) >= 2]
+    if not drawable:
+        return None
+    last = dt.date.fromisoformat(today)
+    series = [(LINE_COLORS[g.condition], [(dt.date.fromisoformat(d).toordinal(), p) for d, p in g.chart]) for g in drawable]
+    return render_line_chart_png(series, (last - dt.timedelta(days=30)).toordinal(), last.toordinal())
+
+
+def _email_chart_html(groups: list[GroupAnalysis], label: str, today: str, cid: str, images: dict[str, bytes]) -> str:
+    """Bloque HTML de un gráfico en el correo: <img cid> + leyenda de colores y rango (el PNG no lleva texto)."""
+    png = chart_png(groups, today)
+    if png is None:
+        return svg_chart(groups, label, today)                  # solo el aviso «histórico insuficiente»
+    images[cid] = png
+    drawable = [g for g in groups if len(g.chart) >= 2]
+    values = [p for g in drawable for _, p in g.chart]
+    legend = " &nbsp; ".join('<span style="color:%s">&#9632; %s</span>' % (LINE_COLORS[g.condition], h(CONDITION_TITLES[g.condition])) for g in drawable)
+    start = dt.date.fromisoformat(today) - dt.timedelta(days=30)
+    return ('<img src="cid:%s" width="560" height="190" alt="%s" style="display:block;border:0">'
+            '<p style="font-size:12px;color:#57606a;margin:4px 0">%s &nbsp;·&nbsp; máx %s · mín %s &nbsp;·&nbsp; %s → %s</p>'
+            % (cid, h("Evolución 30 días " + label), legend, h(eur(max(values))), h(eur(min(values))),
+               h(short_date(start.isoformat())), h(short_date(today))))
 
 
 # ---------------------------------------------------------------------- piezas comunes
@@ -376,13 +405,19 @@ def _html_no_reading(analysis: Analysis, run_obs: list[Observation]) -> str:
     return _html_table(["Tienda", "Motivo", "Enlaces"], rows) if rows else "<p>Todas las tiendas consultadas respondieron.</p>"
 
 
-def render_html(analysis: Analysis, catalog: Catalog, run_obs: list[Observation]) -> str:
-    """Informe en HTML con tablas y gráficos SVG."""
+def render_html(analysis: Analysis, catalog: Catalog, run_obs: list[Observation], images: Optional[dict[str, bytes]] = None) -> str:
+    """Informe en HTML con tablas. Gráficos SVG en línea; si se pasa `images`, PNG por cid (correo) y se rellena ese diccionario."""
     ok, queried = store_counts(analysis)
     summary = "".join("<li><b>Mejor precio · %s:</b> %s</li>" % (h(label), h(best_text(g))) for label, g in best_lines(analysis, catalog))
     warn = "".join('<p style="color:#9a3412">⚠️ %s</p>' % h(w) for w in warnings_for(analysis))
+    def chart_block(cid: str) -> str:
+        groups, label = [g for g in analysis.groups if g.config_id == cid], spec_label(catalog, cid)
+        if images is None:
+            return svg_chart(groups, label, analysis.run_date)
+        return _email_chart_html(groups, label, analysis.run_date, "chart-" + cid, images)
+
     charts = "".join("<h4>%s</h4>%s<p style=\"color:#57606a\">%s</p>" % (
-        h(spec_label(catalog, cid)), svg_chart([g for g in analysis.groups if g.config_id == cid], spec_label(catalog, cid), analysis.run_date),
+        h(spec_label(catalog, cid)), chart_block(cid),
         h("; ".join(chart_line(g, spec_label(catalog, cid)) for g in analysis.groups if g.config_id == cid and len(g.chart) >= 2)))
         for cid in dict.fromkeys(g.config_id for g in analysis.groups))
     return ('<html><body style="font-family:Arial,Helvetica,sans-serif;color:#1f2328;max-width:760px"><h2>Precios MacBook · %s</h2>'
@@ -402,4 +437,7 @@ def build_report(analysis: Analysis, catalog: Catalog, run_obs: list[Observation
     bests = ["%s %s" % (spec_label(catalog, g.config_id).split(" · ")[0].replace("MacBook ", ""), eur(g.best.price))
              for g in analysis.groups if g.condition == CONDITION_NEW and g.best and g.best.price is not None]
     subject = "Precios MacBook %s%s" % (short_date(analysis.run_date), (" · mejor nuevo: " + "; ".join(bests)) if bests else " · sin lecturas nuevas verificadas")
-    return Report(subject, render_html(analysis, catalog, run_obs), render_markdown(analysis, catalog, run_obs), analysis.run_date)
+    images: dict[str, bytes] = {}
+    html_email = render_html(analysis, catalog, run_obs, images)
+    return Report(subject, render_html(analysis, catalog, run_obs), render_markdown(analysis, catalog, run_obs), analysis.run_date,
+                  html_email, images)

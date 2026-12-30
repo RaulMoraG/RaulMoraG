@@ -17,7 +17,7 @@ from tracker.models import (CONDITIONS, CONDITION_NEW, CONDITION_USED, Observati
                             STATUS_NOT_FOUND, STATUS_OK)
 from tracker.parsing import parse_number
 from tracker.products import Catalog
-from tracker.timeutil import format_local, format_utc, parse_utc
+from tracker.timeutil import format_local, format_utc, local_date, parse_utc
 
 LOG = logging.getLogger("tracker.storage")
 
@@ -87,6 +87,53 @@ def _number_or_none(value: object) -> Optional[float]:
     return None if value in (None, "") else float(str(value))
 
 
+@dataclass
+class DbCheck:
+    """Resultado de comprobar un archivo .db antes de fiarse de él (recuperación desde Drive, copias)."""
+
+    ok: bool = False
+    rows: int = 0
+    runs: int = 0
+    last_observed_at: str = ""
+    error: str = ""
+
+
+def inspect_db(path: str) -> DbCheck:
+    """Comprueba que `path` es una base SQLite íntegra con el esquema del seguimiento. Nunca lanza: devuelve el motivo."""
+    if not Path(path).is_file() or Path(path).stat().st_size == 0:
+        return DbCheck(error="el archivo no existe o está vacío")
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+        try:
+            verdict = conn.execute("PRAGMA integrity_check").fetchone()[0]
+            if verdict != "ok":
+                return DbCheck(error="integrity_check: %s" % verdict)
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"observations", "runs", "stores", "products"} <= tables:
+                return DbCheck(error="faltan tablas del esquema (hay: %s)" % ", ".join(sorted(tables)))
+            rows, last = conn.execute("SELECT COUNT(*), COALESCE(MAX(observed_at), '') FROM observations").fetchone()
+            return DbCheck(True, rows, conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0], last)
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return DbCheck(error="%s: %s" % (type(exc).__name__, exc))
+
+
+GENERATION_RE = re.compile(r"^prices-(\d{8}T\d{6}Z)-n(\d{6,})\.db$")
+
+
+def generation_name(rows: int, stamp: str) -> str:
+    """Nombre de una copia de la base en Drive: prices-<UTC>-n<filas>.db (p. ej. prices-20261231T070746Z-n000036.db)."""
+    return "prices-%s-n%06d.db" % (stamp, rows)
+
+
+def generation_order(titles: list[str]) -> list[str]:
+    """Títulos de copias ordenados de MÁS a MENOS preferible para restaurar: más filas (más completa) y, a igualdad, la más reciente.
+    Se ignoran los que no siguen el patrón (otros archivos de la carpeta)."""
+    parsed = [(int(m.group(2)), m.group(1), t) for t in titles for m in [GENERATION_RE.match(t.strip())] if m]
+    return [t for _, _, t in sorted(parsed, reverse=True)]
+
+
 class Storage:
     """Acceso a la base de datos SQLite del histórico."""
 
@@ -133,6 +180,60 @@ class Storage:
         self.conn.execute("UPDATE runs SET finished_at=?, status=?, note=? WHERE run_id=?", (finished_at, status, note, run_id))
         self.conn.commit()
 
+    def save_run(self, run_id: str, started_at: str, trigger: str, observations: Iterable[Observation],
+                 requests: Iterable[RequestRecord], finished_at: str, note: str = "") -> int:
+        """Guarda una ejecución COMPLETA en UNA transacción: o entran la ejecución, sus observaciones y su registro de
+        peticiones, o no entra nada (un fallo a medias no deja filas parciales). Repetir con el mismo run_id no duplica."""
+        rows = list(observations)
+        for obs in rows:                       # las tiendas nuevas se registran antes (esa operación hace commit propio)
+            if self._unknown_store(obs.store):
+                self.upsert_store(obs.store)
+        try:
+            self.conn.execute("INSERT OR IGNORE INTO runs (run_id, started_at, trigger_kind) VALUES (?,?,?)", (run_id, started_at, trigger))
+            added = self.insert_observations(run_id, rows, started_at, commit=False)
+            self.conn.executemany(
+                "INSERT INTO request_log (run_id, ts, store_id, url, http, outcome, reason, ms) VALUES (?,?,?,?,?,?,?,?)",
+                [(run_id, r.ts, slugify(r.store), r.url, r.http, r.outcome, r.reason, r.ms) for r in requests])
+            self.conn.execute("UPDATE runs SET finished_at=?, status='ok', note=? WHERE run_id=?", (finished_at, note, run_id))
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return added
+
+    def completed_run_on(self, day: str) -> Optional[str]:
+        """run_id de la ejecución completa (no migrada) cuya jornada en Bélgica es `day` (AAAA-MM-DD), o None."""
+        rows = self.conn.execute(
+            "SELECT run_id, started_at FROM runs WHERE status IN ('ok','imported') AND trigger_kind NOT IN ('legacy') "
+            "AND run_id IN (SELECT DISTINCT run_id FROM observations) ORDER BY started_at DESC").fetchall()
+        return next((r["run_id"] for r in rows if local_date(r["started_at"]) == day), None)
+
+    def merge_db(self, path: str) -> ImportReport:
+        """Incorpora las filas de OTRA base (copia anterior, otra ejecución) sin duplicar: la clave natural manda y lo existente no se toca."""
+        before = self.conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+        self.conn.commit()
+        self.conn.execute("ATTACH DATABASE ? AS other", (path,))
+        try:
+            self.conn.execute("INSERT OR IGNORE INTO runs (run_id, started_at, finished_at, trigger_kind, status, note) "
+                              "SELECT run_id, started_at, finished_at, trigger_kind, status, note FROM other.runs")
+            self.conn.execute("INSERT OR IGNORE INTO stores SELECT * FROM other.stores")
+            self.conn.execute("INSERT OR IGNORE INTO products SELECT * FROM other.products")
+            columns = ("run_id, observed_at, observed_local, store_id, config_id, condition, variant, price_eur, previous_price_eur, "
+                       "availability, url, query_status, verified, suspicious, currency, title, evidence, note")
+            offered = self.conn.execute("SELECT COUNT(*) FROM other.observations").fetchone()[0]
+            self.conn.execute("INSERT OR IGNORE INTO observations (%s) SELECT %s FROM other.observations ORDER BY id" % (columns, columns))
+            self.conn.execute("INSERT INTO request_log (run_id, ts, store_id, url, http, outcome, reason, ms) "
+                              "SELECT run_id, ts, store_id, url, http, outcome, reason, ms FROM other.request_log "
+                              "WHERE run_id NOT IN (SELECT DISTINCT run_id FROM main.request_log)")
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        finally:
+            self.conn.execute("DETACH DATABASE other")
+        after = self.conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+        return ImportReport(inserted=after - before, skipped_duplicates=offered - (after - before))
+
     def run_ids(self) -> list[str]:
         """Ejecuciones con observaciones, de la más antigua a la más reciente."""
         rows = self.conn.execute("SELECT run_id FROM runs WHERE run_id IN (SELECT DISTINCT run_id FROM observations) "
@@ -155,7 +256,7 @@ class Storage:
         return row["price_eur"] if row else None
 
     def insert_observations(self, run_id: str, observations: Iterable[Observation], observed_at: str,
-                            compute_previous: bool = True) -> int:
+                            compute_previous: bool = True, commit: bool = True) -> int:
         """Inserta observaciones (solo INSERT). previous_price_eur se calcula al insertar. Devuelve cuántas se añadieron."""
         local = format_local(parse_utc(observed_at))
         added = 0
@@ -164,7 +265,8 @@ class Storage:
             previous = self.previous_verified_price(obs.series_key, observed_at) if compute_previous else obs.previous_price_eur
             cursor = self.conn.execute(self._insert_sql(), self._values(obs, run_id, observed_at, local, previous))
             added += cursor.rowcount
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
         return added
 
     @staticmethod

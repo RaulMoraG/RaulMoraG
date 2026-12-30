@@ -61,7 +61,13 @@ def build_message(report: Report, settings: MailSettings) -> EmailMessage:
     message = EmailMessage()
     message["Subject"], message["From"], message["To"] = report.subject, settings.sender, ", ".join(settings.recipients)
     message.set_content(report.markdown)
-    message.add_alternative(report.html, subtype="html")
+    if report.html_email and report.images:         # HTML con los gráficos PNG incrustados (cid): multipart/related
+        message.add_alternative(report.html_email, subtype="html")
+        html_part = message.get_payload()[-1]
+        for cid, png in report.images.items():
+            html_part.add_related(png, "image", "png", cid="<%s>" % cid, filename=cid + ".png")
+    else:
+        message.add_alternative(report.html, subtype="html")
     return message
 
 
@@ -110,3 +116,29 @@ def deliver(report: Report, env: Mapping[str, str], out_dir: str, send: bool = T
         result.error = "fallo al enviar el correo (%s: %s): informe guardado en %s" % (type(exc).__name__, exc, result.saved_paths[0])
         LOG.error(result.error)
     return result
+
+
+def build_test_report() -> Report:
+    """Informe mínimo con los tres elementos que hay que validar en un cliente real: tabla, enlace y gráfico PNG."""
+    from tracker.pngchart import render_line_chart_png
+
+    png = render_line_chart_png([("#1f5fbf", [(1, 1429), (2, 1399), (3, 1339)]), ("#c25b00", [(1, 1299), (2, 1299), (3, 1099)])], 1, 3)
+    table = ('<table style="border-collapse:collapse"><tr><th style="border:1px solid #d0d7de;padding:6px">Tienda</th>'
+             '<th style="border:1px solid #d0d7de;padding:6px">Precio actual</th></tr><tr><td style="border:1px solid #d0d7de;padding:6px">'
+             '<a href="https://www.coolblue.be/">Coolblue</a></td><td style="border:1px solid #d0d7de;padding:6px">1.339 €</td></tr></table>')
+    body = "<html><body><h2>Prueba de correo del seguimiento de precios</h2>%s<p>Gráfico PNG incrustado:</p>" \
+           '<img src="cid:chart-prueba" width="560" height="190" alt="gráfico de prueba"></body></html>' % table
+    return Report("Prueba de correo · seguimiento de precios MacBook", body, "Prueba de correo del seguimiento de precios.\nCoolblue 1.339 €",
+                  "2026-12-30", body, {"chart-prueba": png})
+
+
+def send_test_mail(env: Mapping[str, str], smtp_factory: Callable[..., smtplib.SMTP] = smtplib.SMTP) -> tuple[bool, str]:
+    """Envía el correo de prueba con las variables SMTP_* / MAIL_TO. -> (enviado, detalle)."""
+    settings = settings_from_env(env)
+    if settings is None:
+        return False, "faltan variables de entorno SMTP (%s)" % ", ".join(missing_settings(env))
+    try:
+        send_message(build_message(build_test_report(), settings), settings, smtp_factory)
+    except Exception as exc:
+        return False, "fallo al enviar (%s: %s)" % (type(exc).__name__, exc)
+    return True, "correo de prueba enviado a %s" % ", ".join(settings.recipients)
