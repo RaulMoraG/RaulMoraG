@@ -75,3 +75,9 @@ Las pruebas no usan red: sirven HTML real guardado (`tests/fixtures/`, ver su RE
 - Un scraper deja de leer una tienda: mira `request_log` en la base (`SELECT * FROM request_log WHERE outcome != 'ok'`) y el informe (sección F). Guarda el HTML nuevo como fixture antes de tocar el parser.
 - Retos anti-bot, 403/429, mantenimiento o corte de red: el sitio se corta en esa ejecución, sin reintentos; no se añade ninguna evasión.
 - Tras cambiar el paquete, regenera el bundle (`python tools/bundle.py`) y vuelve a subirlo.
+
+## Correo: SVG, PNG y prueba real de SMTP
+- El archivo `out/informe-AAAA-MM-DD.html` lleva los gráficos como **SVG en línea** (se ve en un navegador). Gmail y Outlook **no muestran SVG en línea**, así que el correo que sale por SMTP usa el mismo gráfico como **PNG incrustado** (`cid:`, multipart/related), generado con la biblioteca estándar (`tracker/pngchart.py`).
+- Probar el SMTP real una vez (credenciales solo en variables de entorno, nunca en el código):
+  `SMTP_HOST=smtp.gmail.com SMTP_PORT=587 SMTP_USER=tu@gmail.com SMTP_PASSWORD=<contraseña de aplicación> MAIL_TO=tu@gmail.com python -m tracker mail-test`
+  Llega un correo con una tabla, un enlace y un gráfico PNG. En Gmail hace falta verificación en dos pasos y una «contraseña de aplicación».

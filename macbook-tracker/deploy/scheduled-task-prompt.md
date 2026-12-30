@@ -43,7 +43,9 @@ no compres nada ni introduzcas datos personales. Usa Bash con timeout 480000 en 
    Comprueba que el fileSize devuelto es igual al de `stat -c %s prices.db`; si no, vuelve a subirlo una vez. No borres copias antiguas.
 
 5. ENTREGAR EL INFORME. El informe de hoy está en /home/user/work/out/informe-AAAA-MM-DD.md (y .html).
-   a) Súbelo también a la carpeta {{REPORTS_FOLDER_ID}} de Drive (mismo método de referencia a archivo) como respaldo.
+   a) Respaldo en Drive, carpeta {{REPORTS_FOLDER_ID}}: calcula el hash REAL de cada archivo (sha256sum) y súbelos con la misma referencia a archivo
+      (`sha256:<hash real>:/home/user/work/out/informe-AAAA-MM-DD.md` y `.html`). Nunca uses un hash de relleno. Si ya existe en esa carpeta un archivo con
+      el mismo título (repetición del mismo día), NO lo subas otra vez.
    b) Envíamelo con PushNotification: el texto del archivo .md TAL CUAL (mismas cifras, enlaces y separadores ➖; asunto = primera línea).
       No resumas, no reescribas, no completes ningún dato ausente.
    c) Si algo falló antes, añade UNA línea al principio diciendo qué falló, y envía igualmente el informe si existe.
