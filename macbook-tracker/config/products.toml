@@ -1,0 +1,48 @@
+# Catálogo de configuraciones que se siguen. Cada una es un producto DISTINTO con su config_id estable
+#   {familia}-{pantalla}-{chip}-{ram}-{disco}   p. ej. mba-13-m5-16-512
+# Para añadir un producto: copia un bloque, rellénalo SOLO con datos confirmados en una fuente real,
+# pon status = "unverified" hasta confirmarlo y añade URLs semilla en stores.toml.
+#
+# status = "verified"   -> se consulta por defecto.
+# status = "unverified" -> NO se consulta (hay que verificar que la configuración existe y se vende).
+# new_range / used_range = rango plausible en euros (comprobación de cordura, no son precios reales).
+# Variantes que NO se mezclan con la configuración base: GPU de más núcleos, pantalla nano-texturizada, QWERTY.
+
+[[products]]
+family = "air"
+screen_in = 13
+chip = "m5"
+ram_gb = 16
+storage_gb = 512
+label = 'MacBook Air 13" M5 · 16 GB / 512 GB'
+status = "verified"
+verified_on = "2026-12-30"
+availability_note = "Apple Store BE (chip M5, CPU 10 núcleos, GPU 8 núcleos como configuración base; existen variantes GPU 10, 24 GB y 1 TB que NO se mezclan), Coolblue, MediaMarkt (AZERTY) y segunda mano en Cash Converters. Evidencia: apple_air.html del 30/12/2026."
+new_range = [900, 2200]
+used_range = [500, 2200]
+
+[[products]]
+family = "pro"
+screen_in = 14
+chip = "m6"
+ram_gb = 16
+storage_gb = 1024
+label = 'MacBook Pro 14" M6 · 16 GB / 1 TB'
+status = "verified"
+verified_on = "2026-12-30"
+availability_note = "Apple Store BE (M6, CPU 12 / GPU 12 núcleos, Argent y Noir sidéral; la versión con vidrio nano-texturizado es otra variante más cara y NO se mezcla), Coolblue y MediaMarkt (solo AZERTY). Evidencia: apple_pro.html del 30/12/2026."
+new_range = [1500, 3500]
+used_range = [800, 3500]
+
+[[products]]
+family = "pro"
+screen_in = 14
+chip = "m5"
+ram_gb = 16
+storage_gb = 1024
+label = 'MacBook Pro 14" M5 · 16 GB / 1 TB'
+status = "verified"
+verified_on = "2026-12-30"
+availability_note = "Apple BE ya NO lo vende nuevo (su catálogo Pro solo tiene M6 y M5 Pro/Max): stock residual en terceros, puede agotarse. Fuentes: Coolblue (nuevo, ficha 971049) y Cash Converters (segunda mano). Chip M5 base: NO es M5 Pro ni M5 Max."
+new_range = [1300, 3200]
+used_range = [800, 3000]

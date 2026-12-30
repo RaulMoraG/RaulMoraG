@@ -1,0 +1,62 @@
+# Copiar a .github/workflows/macbook-daily.yml. NO PROBADO en GitHub (escrito y revisado solo en local).
+# Hora de Bélgica con horario de verano: el cron se dispara a las 06:00 y a las 07:00 UTC y solo actúa
+# la ejecución que cae a las 08:00 locales (06:00 UTC en verano / 07:00 UTC en invierno).
+# Persistencia: la base SQLite vive en la rama «data» del repositorio (un commit por día). Las cachés de Actions
+# caducan y no son fiables para un histórico.
+name: macbook-daily
+on:
+  schedule:
+    - cron: "0 6 * * *"
+    - cron: "0 7 * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency: macbook-daily
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Solo a las 08:00 de Bélgica
+        id: gate
+        run: |
+          hour=$(TZ=Europe/Brussels date +%H)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$hour" = "08" ]; then echo "go=true" >> "$GITHUB_OUTPUT"; else echo "go=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.go == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.go == 'true'
+        with:
+          python-version: "3.13"
+      - name: Recuperar la base persistente (rama data)
+        if: steps.gate.outputs.go == 'true'
+        run: |
+          mkdir -p data
+          git fetch origin data || true
+          if git rev-parse --verify origin/data >/dev/null 2>&1; then
+            git worktree add databranch origin/data
+            cp databranch/prices.db data/prices.db 2>/dev/null || true
+          else
+            git worktree add --detach databranch && (cd databranch && git checkout --orphan data && git rm -rf --quiet .)
+          fi
+      - name: Ejecutar y enviar
+        if: steps.gate.outputs.go == 'true'
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: python -m tracker run --trigger github-actions
+      - name: Guardar la base en la rama data
+        if: steps.gate.outputs.go == 'true' && always()
+        run: |
+          cp data/prices.db databranch/prices.db
+          cd databranch
+          git config user.name "macbook-tracker"; git config user.email "macbook-tracker@users.noreply.github.com"
+          git add prices.db && git commit -m "prices $(date -u +%F)" && git push origin HEAD:data || echo "nada que guardar"
+      - uses: actions/upload-artifact@v4
+        if: steps.gate.outputs.go == 'true' && always()
+        with:
+          name: informe
+          path: out/

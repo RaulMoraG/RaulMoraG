@@ -1,0 +1,137 @@
+# Tiendas: modo, URLs semilla por configuración y opciones. La lógica no contiene URLs.
+#
+# mode = "scraper" | "official_feed" | "link_only"
+# implementation = clase en tracker/scrapers/registry.py
+# pending = true -> conector listo pero sin acceso desde el entorno (p. ej. robots.txt ilegible): solo se intenta robots.txt.
+# seeds.<config_id>: products = fichas conocidas; listings = páginas de listado/categoría; links = solo enlaces.
+# Una configuración SIN semilla en una tienda simplemente no se consulta allí (no es un fallo).
+
+[settings]
+time_budget_s = 480      # presupuesto total de tiempo por ejecución (TRACKER_BUDGET_S lo sustituye)
+min_delay_s = 1.5        # pausa mínima entre peticiones al mismo sitio (se respeta Crawl-delay si es mayor)
+db_path = "data/prices.db"
+out_dir = "out"
+
+# ------------------------------------------------------------------ scrapers autorizados por el usuario
+[stores.apple]
+name = "Apple Store"
+implementation = "apple"
+mode = "scraper"
+aliases = ["Apple Store BE", "Apple"]
+[stores.apple.seeds.mba-13-m5-16-512]
+listings = ["https://www.apple.com/be-fr/shop/buy-mac/macbook-air"]
+[stores.apple.seeds.mbp-14-m6-16-1024]
+listings = ["https://www.apple.com/be-fr/shop/buy-mac/macbook-pro"]
+
+[stores.coolblue]
+name = "Coolblue"
+implementation = "coolblue"
+mode = "scraper"
+aliases = ["Coolblue.be"]
+[stores.coolblue.seeds.mba-13-m5-16-512]
+products = ["https://www.coolblue.be/fr/produit/976860/apple-macbook-air-13-pouces-m5-cpu-10-coeurs-gpu-8-coeurs-16-go-512-go-minuit-azerty.html"]
+listings = ["https://www.coolblue.be/fr/ordinateurs-portables/apple-macbook/apple-macbook-air/apple-macbook-air-m5"]
+[stores.coolblue.seeds.mbp-14-m6-16-1024]
+products = ["https://www.coolblue.be/en/product/988264/apple-macbook-pro-14-inches-m6-16gb-1tb-black-azerty.html"]
+listings = ["https://www.coolblue.be/fr/ordinateurs-portables/apple-macbook/apple-macbook-pro"]
+[stores.coolblue.seeds.mbp-14-m5-16-1024]
+products = ["https://www.coolblue.be/fr/produit/971049/apple-macbook-pro-14-pouces-m5-2025-16-go-1-to-noir-azerty.html"]
+listings = ["https://www.coolblue.be/fr/ordinateurs-portables/apple-macbook/apple-macbook-pro"]
+
+[stores.mediamarkt]
+name = "MediaMarkt"
+implementation = "mediamarkt"
+mode = "scraper"
+aliases = ["MediaMarkt.be"]
+[stores.mediamarkt.seeds.mba-13-m5-16-512]
+products = ["https://www.mediamarkt.be/fr/product/_apple-macbook-air-13-pouces-m5-16-gb-512-gb-midnight-azerty-2222821.html"]
+listings = ["https://www.mediamarkt.be/fr/category/macbook-air-0402.html"]
+[stores.mediamarkt.seeds.mbp-14-m6-16-1024]
+products = ["https://www.mediamarkt.be/fr/product/_apple-macbook-pro-2026-14-pouces-m6-12c-cpu12c-gpu-16-gb-1tb-azerty-space-black-2259515.html"]
+listings = ["https://www.mediamarkt.be/fr/category/apple-macbook-pro-m6-2026-4367.html", "https://www.mediamarkt.be/fr/category/macbook-pro-0152.html"]
+[stores.mediamarkt.seeds.mbp-14-m5-16-1024]
+listings = ["https://www.mediamarkt.be/fr/category/macbook-pro-0152.html"]
+
+# Segunda mano. SOLO la categoría y las fichas; su buscador interno está prohibido por robots.txt.
+[stores.cashconverters]
+name = "Cash Converters"
+implementation = "cashconverters"
+mode = "scraper"
+aliases = ["Cash Converters BE", "Cash Converters (Bruxelles)"]
+[stores.cashconverters.options]
+category_url = "https://www.cashconverters.be/fr/135-ordinateurs-portables"
+max_pages = 90      # páginas de la categoría (?page=N)
+max_sheets = 25     # fichas máximas a abrir por configuración (las candidatas más baratas primero)
+keep = 5            # artículos en stock que se guardan por configuración
+
+# ------------------------------------------------------------------ conectores listos pero PENDIENTES
+[stores.vandenborre]
+name = "Vanden Borre"
+implementation = "vandenborre"
+mode = "scraper"
+pending = true
+note = "Pendiente: desde el entorno actual da error de red/500 y su robots.txt no se puede leer, así que no se pide nada."
+[stores.vandenborre.seeds.mba-13-m5-16-512]
+products = ["https://www.vandenborre.be/apple-macbook/macbook-air-m5-2026-13-inch-16-gb-512-gb-midnight"]
+listings = ["https://www.vandenborre.be/apple-macbook"]
+[stores.vandenborre.seeds.mbp-14-m6-16-1024]
+products = ["https://www.vandenborre.be/apple-macbook/macbook-pro-m6-2026-14-inch-16-gb-1-tb-silver", "https://www.vandenborre.be/apple-macbook/macbook-pro-m6-2026-14-inch-16-gb-1-tb-space-black"]
+listings = ["https://www.vandenborre.be/apple-macbook"]
+[stores.vandenborre.seeds.mbp-14-m5-16-1024]
+listings = ["https://www.vandenborre.be/apple-macbook"]
+
+[stores.krefel]
+name = "Krefel"
+implementation = "krefel"
+mode = "scraper"
+pending = true
+note = "Pendiente: su CDN responde HTTP 500 y su robots.txt no se puede leer desde el entorno actual: no se pide nada."
+[stores.krefel.seeds.mba-13-m5-16-512]
+listings = ["https://www.krefel.be/fr/chercher?q=macbook"]
+[stores.krefel.seeds.mbp-14-m6-16-1024]
+listings = ["https://www.krefel.be/fr/chercher?q=macbook"]
+[stores.krefel.seeds.mbp-14-m5-16-1024]
+listings = ["https://www.krefel.be/fr/chercher?q=macbook"]
+
+# ------------------------------------------------------------------ fuente oficial (feed CSV de afiliados / API)
+[stores.fnac]
+name = "Fnac"
+implementation = "official_feed"
+mode = "official_feed"
+aliases = ["Fnac BE"]
+note = "Sin acceso automatizado (DataDome): solo enlace hasta tener un feed de afiliados."
+[stores.fnac.options]
+env = "FNAC_FEED_PATH"
+link = "https://www.fr.fnac.be/Apple-Macbook-Air-13-Apple-M5-CPU-10-coeurs-GPU-8-coeurs-16-Go-RAM-512-Go-SSD-Midnight/a20616205"
+
+[stores.kieskeurig]
+name = "Kieskeurig"
+implementation = "official_feed"
+mode = "official_feed"
+note = "Sin acceso automatizado (reto JS): solo enlace hasta tener un feed de afiliados."
+[stores.kieskeurig.options]
+env = "KIESKEURIG_FEED_PATH"
+link = "https://www.kieskeurig.be/fr/search?q=macbook+air+m5"
+
+# ------------------------------------------------------------------ solo enlaces (cero peticiones)
+[stores.amazon]
+name = "Amazon"
+implementation = "link_only"
+mode = "link_only"
+aliases = ["Amazon.fr"]
+[stores.amazon.seeds.mba-13-m5-16-512]
+links = ["https://www.amazon.fr/dp/B0GR1YQD11", "https://www.amazon.fr/dp/B0GR17QD25", "https://www.amazon.fr/dp/B0GR1W24CR", "https://www.amazon.fr/dp/B0GR1YRHN1", "https://www.amazon.fr/dp/B0GR1NZG2X"]
+[stores.amazon.seeds.mbp-14-m6-16-1024]
+links = ["https://www.amazon.fr/dp/B0HPGLPYVN", "https://www.amazon.fr/dp/B0HPGTCQG3"]
+
+[stores.bol]
+name = "Bol.com"
+implementation = "link_only"
+mode = "link_only"
+aliases = ["Bol", "Bol.com BE"]
+[stores.bol.seeds.mba-13-m5-16-512]
+links = ["https://www.bol.com/be/fr/s/?searchtext=macbook+air+m5"]
+[stores.bol.seeds.mbp-14-m6-16-1024]
+links = ["https://www.bol.com/be/fr/s/?searchtext=macbook+pro+m6"]
+[stores.bol.seeds.mbp-14-m5-16-1024]
+links = ["https://www.bol.com/be/fr/s/?searchtext=macbook+pro+14+m5"]

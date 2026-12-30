@@ -1,0 +1,10 @@
+# Secretos y datos locales (nunca al repositorio)
+.env
+data/
+out/
+dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+*.db-journal

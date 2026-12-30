@@ -1,0 +1,5 @@
+# crontab -e   (el servidor debe estar en UTC o usar CRON_TZ; CRON_TZ lo soportan cronie y Vixie cron recientes)
+CRON_TZ=Europe/Brussels
+SHELL=/bin/bash
+# 08:00 hora de Bélgica, cada día. El archivo .env define SMTP_* y TRACKER_DB (ruta persistente de la base).
+0 8 * * * cd /opt/macbook-tracker && set -a && . ./.env && set +a && /usr/bin/python3 -m tracker run --trigger cron >> /var/log/macbook-tracker.log 2>&1

@@ -1,0 +1,14 @@
+[Unit]
+Description=Seguimiento diario de precios de MacBook (Bélgica)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/macbook-tracker
+# SMTP_*, MAIL_*, TRACKER_DB... (copia .env.example a /etc/macbook-tracker.env con permisos 600)
+EnvironmentFile=/etc/macbook-tracker.env
+ExecStart=/usr/bin/python3 -m tracker run --trigger systemd
+# 0 ok, 3 = correo no enviado (informe guardado en out/); ambos se consideran finalizados
+SuccessExitStatus=0 3
+TimeoutStartSec=15min

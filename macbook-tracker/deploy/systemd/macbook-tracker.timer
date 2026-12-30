@@ -1,0 +1,11 @@
+[Unit]
+Description=Ejecuta el seguimiento de precios de MacBook cada día a las 08:00 (hora de Bélgica)
+
+[Timer]
+# Con zona explícita: systemd aplica el horario de verano/invierno de Bélgica automáticamente.
+OnCalendar=*-*-* 08:00:00 Europe/Brussels
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

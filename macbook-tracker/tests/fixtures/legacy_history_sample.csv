@@ -1,0 +1,4 @@
+fecha,producto,tienda,estado,precio,pago_3_veces,verificado
+2026-12-29,"MacBook Air M5 13"" 16GB/512GB",Apple Store BE,nuevo,1429.00,no_confirmado,sí
+2026-12-29,"MacBook Air M5 13"" 16GB/512GB",Krefel,nuevo,1299-1429,sí,no
+2026-12-29,"MacBook Pro M5 14"" 16GB/1TB (seg. mano)",Cash Converters (Etterbeek),segunda_mano,1499.99,no,sí
